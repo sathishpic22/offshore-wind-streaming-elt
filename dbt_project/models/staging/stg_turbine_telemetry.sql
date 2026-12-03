@@ -17,15 +17,16 @@ WITH stream_delta AS (
         PAYLOAD:gearbox_temp_c::FLOAT AS gearbox_temp_c,
         PAYLOAD:subsea_cable_temp_c::FLOAT AS subsea_cable_temp_c,
         PAYLOAD:status_code::STRING AS status_code,
-        INGESTED_AT AS ingested_at
+        INGESTED_AT
     FROM {{ source('raw_wind', 'TURBINE_TELEMETRY_CDC_STREAM') }}
-    WHERE METADATA$ACTION = 'INSERT'
-      AND PAYLOAD:event_id IS NOT NULL
+    WHERE
+        METADATA$ACTION = 'INSERT'
+        AND PAYLOAD:event_id IS NOT NULL
 )
 
 SELECT *
 FROM stream_delta
 QUALIFY ROW_NUMBER() OVER (
     PARTITION BY event_id
-    ORDER BY ingested_at DESC
+    ORDER BY INGESTED_AT DESC
 ) = 1

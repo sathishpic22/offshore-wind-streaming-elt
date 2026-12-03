@@ -10,7 +10,7 @@ WITH telemetry AS (
     SELECT *
     FROM {{ ref('stg_turbine_telemetry') }}
     {% if is_incremental() %}
-    WHERE event_timestamp >= DATEADD('hour', -2, (SELECT MAX(window_start_utc) FROM {{ this }}))
+        WHERE event_timestamp >= DATEADD('hour', -2, (SELECT MAX(this_tbl.window_start_utc) FROM {{ this }} AS this_tbl))
     {% endif %}
 )
 
@@ -24,7 +24,11 @@ SELECT
     ROUND((AVG(t.active_power_kw) / d.rated_capacity_kw) * 100, 2) AS capacity_factor_pct,
     ROUND(MAX(t.gearbox_temp_c), 1) AS max_gearbox_temp_c,
     COUNT_IF(t.status_code = 'WARN_THERMAL_HIGH') AS thermal_warning_count
-FROM telemetry t
-JOIN {{ ref('dim_turbines') }} d
-  ON t.turbine_id = d.turbine_id
-GROUP BY 1, 2, 3, d.rated_capacity_kw
+FROM telemetry AS t
+INNER JOIN {{ ref('dim_turbines') }} AS d
+    ON t.turbine_id = d.turbine_id
+GROUP BY
+    t.turbine_id,
+    d.wind_farm_name,
+    TIME_SLICE(t.event_timestamp::TIMESTAMP_NTZ, 15, 'MINUTE'),
+    d.rated_capacity_kw

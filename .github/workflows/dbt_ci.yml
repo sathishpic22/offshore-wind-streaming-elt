@@ -27,7 +27,7 @@ jobs:
       - name: Validate Python streaming producer syntax
         run: python -m py_compile producer/direct_snowpipe_streamer.py
 
-      - name: Create CI dummy profile & key for dbt parse
+      - name: Create CI dummy key for dbt parse
         run: |
           mkdir -p secrets
           openssl genrsa -out secrets/rsa_key.p8 2048
@@ -38,4 +38,4 @@ jobs:
 
       - name: Lint SQL models with SQLFluff
         working-directory: dbt_project
-        run: sqlfluff lint models/ --dialect snowflake --exclude-rules LT05,AL01
+        run: sqlfluff lint models/

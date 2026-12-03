@@ -1,0 +1,8 @@
+[sqlfluff]
+templater = dbt
+dialect = snowflake
+exclude_rules = LT05,AL01,ST06,CP02
+
+[sqlfluff:templater:dbt]
+project_dir = .
+profiles_dir = .
