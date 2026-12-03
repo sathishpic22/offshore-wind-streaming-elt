@@ -3,6 +3,5 @@ templater = jinja
 dialect = snowflake
 exclude_rules = LT05,AL01,ST06,CP02
 
-[sqlfluff:templater:jinja:context]
-is_incremental = False
-this = WIND_TELEMETRY_DB.ANALYTICS.FCT_TURBINE_15MIN_PERFORMANCE
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
