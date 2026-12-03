@@ -1,0 +1,41 @@
+name: Offshore Wind ELT CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install dbt-snowflake sqlfluff sqlfluff-templater-dbt
+
+      - name: Validate Python streaming producer syntax
+        run: python -m py_compile producer/direct_snowpipe_streamer.py
+
+      - name: Create CI dummy profile & key for dbt parse
+        run: |
+          mkdir -p secrets
+          openssl genrsa -out secrets/rsa_key.p8 2048
+
+      - name: Parse dbt project DAG and YAML configs
+        working-directory: dbt_project
+        run: dbt parse --profiles-dir .
+
+      - name: Lint SQL models with SQLFluff
+        working-directory: dbt_project
+        run: sqlfluff lint models/ --dialect snowflake --exclude-rules LT05,AL01

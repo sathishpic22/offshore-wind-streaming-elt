@@ -1,30 +1,32 @@
+import gzip
 import json
 import os
 import random
 import signal
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from confluent_kafka import Producer
+from pathlib import Path
 
-BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-TOPIC_NAME = os.getenv("KAFKA_TOPIC", "telemetry.turbines")
+import snowflake.connector
+from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives import serialization
+from snowflake.ingest import SimpleIngestManager, StagedFile
+
 TURBINE_IDS = [f"HYWIND-{i:02d}" for i in range(1, 13)]
+BATCH_MAX_SECONDS = 10.0
 
 running = True
 
 def shutdown_handler(signum, frame):
     global running
-    print("\n[INFO] Shutdown signal received. Flushing remaining Kafka messages...")
+    print("\n[INFO] Stopping streamer after current batch...")
     running = False
 
 signal.signal(signal.SIGINT, shutdown_handler)
 signal.signal(signal.SIGTERM, shutdown_handler)
-
-def delivery_callback(err, msg):
-    if err is not None:
-        print(f"[ERROR] Message delivery failed: {err}", file=sys.stderr)
 
 def compute_turbine_power_kw(wind_speed_ms: float, rated_kw: float = 8000.0) -> float:
     if wind_speed_ms < 3.0 or wind_speed_ms > 25.0:
@@ -78,42 +80,88 @@ def generate_event(turbine_id: str, recent_events_buffer: list) -> dict:
     recent_events_buffer.append(event)
     if len(recent_events_buffer) > 200:
         recent_events_buffer.pop(0)
-
     return event
 
+def load_private_key_pem(key_path: str) -> str:
+    with open(key_path, "rb") as key_file:
+        p_key = serialization.load_pem_private_key(
+            key_file.read(),
+            password=None,
+            backend=default_backend(),
+        )
+    return p_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("utf-8")
+
 def main():
-    conf = {
-        "bootstrap.servers": BOOTSTRAP_SERVERS,
-        "client.id": "offshore-wind-scada-simulator",
-        "acks": "all",
-        "compression.type": "snappy",
-        "linger.ms": 50,
-    }
+    account = os.environ["SNOWFLAKE_ACCOUNT"]
+    user = os.environ["SNOWFLAKE_USER"]
+    password = os.environ["SNOWFLAKE_PASSWORD"]
+    warehouse = os.getenv("SNOWFLAKE_WAREHOUSE", "COMPUTE_WH")
+    database = os.getenv("SNOWFLAKE_DATABASE", "WIND_TELEMETRY_DB")
+    schema = "RAW"
+    stage = "TURBINE_EVENTS_STAGE"
+    pipe = f"{database}.{schema}.TURBINE_TELEMETRY_PIPE"
+    key_path = os.getenv("SNOWFLAKE_PRIVATE_KEY_PATH", "secrets/rsa_key.p8")
 
-    producer = Producer(conf)
-    recent_events_buffer = []
-    sent_count = 0
+    private_key_pem = load_private_key_pem(key_path)
+    sf_conn = snowflake.connector.connect(
+        account=account,
+        user=user,
+        password=password,
+        role="LOADER_ROLE",
+        warehouse=warehouse,
+        database=database,
+        schema=schema,
+    )
 
-    print(f"[INFO] Streaming telemetry to Kafka ({BOOTSTRAP_SERVERS}) -> topic '{TOPIC_NAME}'...")
+    host = f"{account.lower().replace('_', '-')}.snowflakecomputing.com"
+    ingest_manager = SimpleIngestManager(
+        account=account,
+        host=host,
+        user=user,
+        pipe=pipe,
+        private_key=private_key_pem,
+    )
 
-    while running:
-        for turbine_id in TURBINE_IDS:
-            event = generate_event(turbine_id, recent_events_buffer)
-            producer.produce(
-                topic=TOPIC_NAME,
-                key=turbine_id.encode("utf-8"),
-                value=json.dumps(event).encode("utf-8"),
-                callback=delivery_callback,
-            )
-            sent_count += 1
+    print(f"[INFO] Streaming micro-batches directly to {pipe} (Press Ctrl+C to stop)...")
+    recent_buffer = []
+    batch = []
+    batch_start = time.monotonic()
 
-        producer.poll(0)
-        if sent_count % 120 == 0:
-            print(f"[INFO] Published {sent_count} telemetry events...")
-        time.sleep(1.0)
+    try:
+        while running:
+            for turbine_id in TURBINE_IDS:
+                batch.append(generate_event(turbine_id, recent_buffer))
+            time.sleep(1.0)
 
-    producer.flush(timeout=10)
-    print(f"[INFO] Clean shutdown complete. Total events published: {sent_count}")
+            if time.monotonic() - batch_start >= BATCH_MAX_SECONDS:
+                ts_label = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%f")
+                filename = f"telemetry_{ts_label}_{len(batch)}.ndjson.gz"
+
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    local_path = Path(tmp_dir) / filename
+                    with gzip.open(local_path, "wt", encoding="utf-8") as gz_file:
+                        for rec in batch:
+                            gz_file.write(json.dumps(rec) + "\n")
+
+                    put_sql = f"PUT file://{local_path.as_posix()} @{database}.{schema}.{stage} AUTO_COMPRESS=FALSE OVERWRITE=TRUE"
+                    with sf_conn.cursor() as cur:
+                        cur.execute(put_sql)
+
+                    response = ingest_manager.ingest_files([StagedFile(filename, None)])
+                    if response.get("responseCode") == "SUCCESS":
+                        print(f"[INFO] Streamed {len(batch)} events -> {filename} (Snowpipe triggered)")
+                    else:
+                        print(f"[ERROR] Snowpipe rejected batch: {response}", file=sys.stderr)
+
+                batch.clear()
+                batch_start = time.monotonic()
+    finally:
+        sf_conn.close()
+        print("[INFO] Streamer closed cleanly.")
 
 if __name__ == "__main__":
     main()
