@@ -1,0 +1,13 @@
+offshore_wind_profile:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: XYLZWHI-PI13799
+      user: WIND_STREAMER_SVC
+      private_key_path: ../secrets/rsa_key.p8
+      role: TRANSFORMER_ROLE
+      database: WIND_TELEMETRY_DB
+      warehouse: COMPUTE_WH
+      schema: ANALYTICS
+      threads: 4

@@ -1,0 +1,28 @@
+version: 2
+
+models:
+  - name: stg_turbine_telemetry
+    columns:
+      - name: event_id
+        tests:
+          - unique
+          - not_null
+      - name: turbine_id
+        tests:
+          - not_null
+
+  - name: dim_turbines
+    columns:
+      - name: turbine_id
+        tests:
+          - unique
+          - not_null
+
+  - name: fct_turbine_15min_performance
+    columns:
+      - name: turbine_id
+        tests:
+          - not_null
+      - name: capacity_factor_pct
+        tests:
+          - not_null

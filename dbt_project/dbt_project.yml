@@ -1,0 +1,17 @@
+name: 'offshore_wind_elt'
+version: '1.0.0'
+config-version: 2
+
+profile: 'offshore_wind_profile'
+
+model-paths: ["models"]
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  offshore_wind_elt:
+    staging:
+      +materialized: incremental
+      +schema: STAGING
+    marts:
+      +materialized: table
+      +schema: ANALYTICS
